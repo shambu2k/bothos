@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/go-github/v69/github"
@@ -424,6 +425,96 @@ func TestManualReviewOverridesAutomaticGate(t *testing.T) {
 	}
 	if decision != "allow" {
 		t.Fatalf("manual decision = %q, want allow", decision)
+	}
+}
+
+func TestRepeatedLabeledEventDoesNotCreateDuplicateRun(t *testing.T) {
+	ctx := context.Background()
+	d, _, q := newTestEnv(t)
+
+	// Deliver the same labeled webhook three times (label removed/reapplied or
+	// a GitHub redelivery) while the first run is still active/queued. Only the
+	// first may produce a run and an enqueued job.
+	for i := 0; i < 3; i++ {
+		if err := d.HandleEvent(ctx, labeledIssue("shambu2k", "kind/upgrade", 5)); err != nil {
+			t.Fatalf("handle %d: %v", i, err)
+		}
+	}
+
+	var runs int
+	if err := q.Pool().QueryRow(ctx,
+		`SELECT count(*) FROM runs WHERE scope_kind='issue' AND scope_number=5`).Scan(&runs); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runs != 1 {
+		t.Fatalf("active-scope runs = %d, want 1 (no duplicate)", runs)
+	}
+	var jobs int
+	if err := q.Pool().QueryRow(ctx, `SELECT count(*) FROM river_job`).Scan(&jobs); err != nil {
+		t.Fatalf("count jobs: %v", err)
+	}
+	if jobs != 1 {
+		t.Fatalf("enqueued jobs = %d, want 1", jobs)
+	}
+}
+
+func TestLabelReappliedAfterRunCompletesStartsFreshRun(t *testing.T) {
+	ctx := context.Background()
+	d, l, q := newTestEnv(t)
+	n := 0
+	d.newRun = func() string { n++; return fmt.Sprintf("run-%d", n) }
+
+	if err := d.HandleEvent(ctx, labeledIssue("shambu2k", "kind/upgrade", 5)); err != nil {
+		t.Fatalf("first handle: %v", err)
+	}
+	// The first run finishes successfully (terminal); an active run no longer
+	// blocks, so re-applying the label must start a fresh run.
+	if err := l.SetRunStatus(ctx, "run-1", ledger.RunSucceeded); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.HandleEvent(ctx, labeledIssue("shambu2k", "kind/upgrade", 5)); err != nil {
+		t.Fatalf("re-handle: %v", err)
+	}
+
+	var runs int
+	if err := q.Pool().QueryRow(ctx,
+		`SELECT count(*) FROM runs WHERE scope_kind='issue' AND scope_number=5`).Scan(&runs); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runs != 2 {
+		t.Fatalf("runs = %d, want 2 (fresh run after completion)", runs)
+	}
+}
+
+func TestRepeatedPullRequestEventDoesNotCreateDuplicateRun(t *testing.T) {
+	ctx := context.Background()
+	d, _, q := newTestEnv(t)
+	ev := &github.PullRequestEvent{
+		Action: github.String("labeled"),
+		Label:  &github.Label{Name: github.String("bothos/review")},
+		Sender: &github.User{Login: github.String("shambu2k")},
+		Repo: &github.Repository{
+			Owner: &github.User{Login: github.String("shambu2k")},
+			Name:  github.String("repo"),
+		},
+		PullRequest: &github.PullRequest{
+			Base: &github.PullRequestBranch{Ref: github.String("main"), SHA: github.String("base-sha")},
+			Head: &github.PullRequestBranch{Ref: github.String("feature"), SHA: github.String("head-sha")},
+		},
+	}
+	for i := 0; i < 2; i++ {
+		if err := d.HandleEvent(ctx, ev); err != nil {
+			t.Fatalf("handle %d: %v", i, err)
+		}
+	}
+
+	var runs int
+	if err := q.Pool().QueryRow(ctx,
+		`SELECT count(*) FROM runs WHERE scope_kind='pull_request'`).Scan(&runs); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runs != 1 {
+		t.Fatalf("active pull_request runs = %d, want 1 (no duplicate)", runs)
 	}
 }
 

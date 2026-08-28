@@ -167,6 +167,23 @@ func (p *Postgres) insertRun(ctx context.Context, ex execer, r Run) error {
 	return err
 }
 
+// ActiveRunExists reports whether a run for the same repo scope is still in
+// flight (queued or running). Dispatch consults it before enqueuing so a
+// redelivered or re-triggered webhook for an issue/PR that already has an
+// active run cannot create a duplicate run (e.g. label removed+reapplied while
+// a run is executing). Terminal statuses (succeeded/failed/denied/needs_input)
+// do not count so a fresh trigger after a run finishes starts a new run.
+func (p *Postgres) ActiveRunExists(ctx context.Context, repoID, scopeKind string, scopeNumber int) (bool, error) {
+	var exists bool
+	err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM runs
+			WHERE repo_id=$1 AND scope_kind=$2 AND COALESCE(scope_number,0)=$3
+			  AND status IN ('queued','running')
+		)`, repoID, scopeKind, scopeNumber).Scan(&exists)
+	return exists, err
+}
+
 // RunByID returns a run with its grant and meta, for the worker to act on.
 func (p *Postgres) RunByID(ctx context.Context, id string) (Run, error) {
 	var r Run
