@@ -22,7 +22,7 @@ FROM node:22-alpine
 # tini: the worker must run under a real init (PID 1) so it adopts orphans,
 # forwards signals, and reaps zombies — the root cause of child processes
 # (the PI RPC agent) dying mysteriously.
-RUN apk add --no-cache ca-certificates git tini
+RUN apk add --no-cache --upgrade ca-certificates git tini
 
 # trivy is not in Alpine's community repo (v3.24), so download the release
 # tarball. TARGETARCH is a BuildKit predefined arg — it must be declared with
