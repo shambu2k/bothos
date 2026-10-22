@@ -5,8 +5,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 # Deterministic scanners (run against shallow clones in the worker/scan
 # container). Renovate is intentionally absent (dry-run report-gen deferred).
-RUN go install golang.org/x/vuln/cmd/govulncheck@latest \
- && go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest
+# Pinned: osv-scanner v2.6+ requires go >= 1.27, build stage is go 1.26 (go.mod 1.26.5).
+RUN go install golang.org/x/vuln/cmd/govulncheck@v1.9.0 \
+ && go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.5.1
 COPY . .
 RUN CGO_ENABLED=0 go build -o /out/gateway ./cmd/gateway \
  && CGO_ENABLED=0 go build -o /out/worker ./cmd/worker \
