@@ -106,6 +106,18 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, event any) error {
 		Meta:        metaJSON,
 	}
 
+	// If this issue/PR already has an active (queued or running) run, do not
+	// create a duplicate: a removed+reapplied label while a run is executing
+	// would otherwise spin up a second agent run for the same scope. Terminal
+	// runs are ignored so re-triggering after completion still starts fresh.
+	active, err := d.ledger.ActiveRunExists(ctx, trig.Owner+"/"+trig.Name, string(g.Scope.Kind), g.Scope.Number)
+	if err != nil {
+		return fmt.Errorf("check active run: %w", err)
+	}
+	if active {
+		return nil
+	}
+
 	// The run row and its queue job commit atomically, so a redelivered or
 	// retried webhook cannot orphan a job.
 	tx, err := d.queue.Pool().Begin(ctx)
